@@ -38,6 +38,30 @@ async function sendLeadEmail(name, phone, callSid) {
         }
 }
 
+// Telegram settings come from Render > Environment. Never put the token in this file.
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '7951849803').trim();
+
+function telegram(method, body) {
+  return new Promise((resolve, reject) => {
+    if (!TELEGRAM_BOT_TOKEN) return resolve({ ok: false, description: 'TELEGRAM_BOT_TOKEN is not set' });
+    const data = JSON.stringify(body || {});
+    const req = https.request({
+      hostname: 'api.telegram.org',
+      path: '/bot' + TELEGRAM_BOT_TOKEN + '/' + method,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }
+    }, r => {
+      let out = '';
+      r.on('data', c => out += c);
+      r.on('end', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(e); } });
+    });
+    req.on('error', reject);
+    req.write(data);
+    req.end();
+  });
+}
+
 const conversations = new Map();
 
 const SYSTEM_PROMPT = `You are an AI receptionist for DubcoreAI, an AI automation company based in Amory, Mississippi. Your job is to answer calls professionally, explain what DubcoreAI does, answer questions, and help callers book a free consultation.
@@ -161,23 +185,11 @@ app.post('/notify', async (req, res) => {
       'Time: ' + ts + ' CST\n' +
       '━━━━━━━━━━━━━\n' +
       (message || '');
-    const https = require('https');
-    const postData = JSON.stringify({ chat_id: '7951849803', text });
-    const options = {
-      hostname: 'api.telegram.org',
-      path: '/bot8858146510:AAEhUhvwKzWwz5W8xrkB2sYgxsRVqfpYfEM/sendMessage',
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(postData) }
-    };
-    const tgReq = https.request(options, tgRes => {
-      let data = '';
-      tgRes.on('data', chunk => data += chunk);
-      tgRes.on('end', () => res.json({ ok: true }));
-    });
-    tgReq.on('error', e => res.json({ ok: false, error: e.message }));
-    tgReq.write(postData);
-    tgReq.end();
+    const result = await telegram('sendMessage', { chat_id: TELEGRAM_CHAT_ID, text });
+    if (!result.ok) console.error('Telegram error:', result.error_code, result.description);
+    res.json(result.ok ? { ok: true } : { ok: false, error: result.description });
   } catch(e) {
+    console.error('Notify error:', e.message);
     res.json({ ok: false, error: e.message });
   }
 });
@@ -192,35 +204,11 @@ app.options('/notify', (req, res) => {
 
 
 
-// GET REAL CHAT ID FROM TELEGRAM
-app.get('/getid', (req, res) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  const https = require('https');
-  const options = {
-    hostname: 'api.telegram.org',
-    path: '/bot8858146510:AAEhUhvwKzWwz5W8xrkB2sYgxsRVqfpYfEM/getUpdates?limit=10',
-    method: 'GET'
-  };
-  const tgReq = https.request(options, tgRes => {
-    let data = '';
-    tgRes.on('data', chunk => data += chunk);
-    tgRes.on('end', () => {
-      try {
-        const parsed = JSON.parse(data);
-        const chats = (parsed.result || []).map(u => ({
-          chat_id: u.message ? u.message.chat.id : (u.callback_query ? u.callback_query.from.id : 'unknown'),
-          username: u.message ? u.message.from.username : '',
-          first_name: u.message ? u.message.from.first_name : '',
-          text: u.message ? u.message.text : ''
-        }));
-        res.json({ ok: true, chats, raw: parsed.result ? parsed.result.length : 0 });
-      } catch(e) {
-        res.json({ ok: false, raw: data });
-      }
-    });
-  });
-  tgReq.on('error', e => res.json({ ok: false, error: e.message }));
-  tgReq.end();
+app.listen(PORT, () => {
+  console.log('DubcoreAI AI Receptionist running on port ' + PORT);
+  // Remove any webhook someone set with the old, leaked token, then confirm the new token works.
+  telegram('deleteWebhook')
+    .then(() => telegram('getMe'))
+    .then(r => console.log('Telegram check:', r.ok ? 'token OK' : r.description))
+    .catch(e => console.error('Telegram check failed:', e.message));
 });
-
-app.listen(PORT, () => { console.log('DubcoreAI AI Receptionist running on port ' + PORT); });
